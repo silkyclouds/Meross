@@ -13,6 +13,8 @@ source "$SCRIPT_DIR/lib/wifi.sh"
 source "$SCRIPT_DIR/lib/broker.sh"
 source "$SCRIPT_DIR/lib/device.sh"
 source "$SCRIPT_DIR/lib/homeassistant.sh"
+source "$SCRIPT_DIR/lib/settings.sh"
+source "$SCRIPT_DIR/lib/hook.sh"
 
 CLI="$SCRIPT_DIR/../packages/cli/dist/meross.js"
 SCANNER="$SCRIPT_DIR/scan-networks.swift"
@@ -20,6 +22,8 @@ STATE_DIR="${MEROSS_STATE_DIR:-$HOME/.meross-local}"
 KEY_FILE="$STATE_DIR/shared-key"
 CERT_DIR="$STATE_DIR/certificates"
 REPORT="$STATE_DIR/last-pairing.txt"
+CONFIG_FILE="$STATE_DIR/config"
+AUTO=0
 
 DEVICE_AP_PATTERN='^(meross|refoss)'
 DEVICE_AP_ADDRESS='10.10.10.1'
@@ -54,10 +58,12 @@ load_or_create_key() {
 
 prepare_broker() {
   ui_section "Broker"
-  printf "Broker address the device should report to (IP): "
-  read BROKER_HOST
-  printf "TLS port [8883]: "
-  read BROKER_PORT
+  if [[ -z "${BROKER_HOST:-}" ]]; then
+    printf "Broker address the device should report to (IP): "
+    read BROKER_HOST
+    printf "TLS port [8883]: "
+    read BROKER_PORT
+  fi
   BROKER_PORT="${BROKER_PORT:-8883}"
 
   if broker_tls_is_open "$BROKER_HOST" "$BROKER_PORT"; then
@@ -105,7 +111,9 @@ register_credentials() {
   ui_section "Credentials"
   ui_info "The device will authenticate as $mac"
 
-  if [[ -z "${HA_SSH:-}" ]]; then
+  if [[ -n "${HA_GATEWAY:-}" ]]; then
+    :
+  elif [[ -z "${HA_SSH:-}" ]]; then
     printf "Home Assistant WebSocket gateway URL (blank to skip): "
     read HA_GATEWAY
   else
@@ -152,19 +160,29 @@ configure_device() {
   } | tee "$REPORT"
 }
 
-main() {
-  print -r -- "Meross local MQTT pairing"
-  check_requirements
-  load_or_create_key
-
+# Asks for the device name, and in auto mode its room, before the Mac leaves
+# the network, since nothing can be asked of the hook afterwards.
+ask_device_identity() {
   ui_section "Device"
-  printf "Friendly name for this device (used in your home automation): "
-  read FRIENDLY_NAME
-  FRIENDLY_NAME="${FRIENDLY_NAME:-Meross device}"
+  if (( AUTO )) && ! hook_available; then
+    ui_warn "No usable PAIRING_HOOK in $CONFIG_FILE: the room is not asked and nothing is added for you."
+  fi
+  if (( AUTO )) && hook_available; then
+    hook_choose_area || exit 1
+    printf "What is plugged into it (for example: kettle): "
+    read APPLIANCE
+    [[ -z "$APPLIANCE" ]] && { ui_error "A name is needed"; exit 1; }
+    FRIENDLY_NAME="$AREA_LABEL $APPLIANCE"
+  else
+    printf "Friendly name for this device (used in your home automation): "
+    read FRIENDLY_NAME
+    FRIENDLY_NAME="${FRIENDLY_NAME:-Meross device}"
+  fi
+  ui_info "The device will be called: $FRIENDLY_NAME"
+}
 
-  prepare_broker
-
-  ui_section "Wi-Fi"
+# Lets the user pick the 2.4 GHz network from a scan. Sets TARGET_SSID.
+scan_for_network() {
   ui_info "Scanning. Everything is asked now, because the Mac has to leave this network later."
   local networks
   networks=$(wifi_scan_until "$SCANNER" 2 8)
@@ -172,15 +190,38 @@ main() {
 
   local -a entries
   entries=("${(@f)$(print -r -- "$networks" | awk -F'\t' '{printf "%s\t%s dBm\n", $2, $1}')}")
+  TARGET_SSID=$(ui_choose "Which network should the device join? It must be 2.4 GHz." "${entries[@]}") || exit 1
+  ui_info "Chosen: $TARGET_SSID"
+}
 
-  local target_ssid wifi_password
-  target_ssid=$(ui_choose "Which network should the device join? It must be 2.4 GHz." "${entries[@]}") || exit 1
-  ui_info "Chosen: $target_ssid"
-  wifi_password=$(ui_read_secret "Password for $target_ssid (hidden):")
-  (( ${#wifi_password} < 8 )) && { ui_error "A Wi-Fi password is at least 8 characters"; exit 1; }
+# Sets TARGET_SSID and WIFI_PASSWORD. In auto mode both are saved after the
+# first run: the network in the settings file, the password in the keychain.
+choose_network() {
+  ui_section "Wi-Fi"
+  if (( ! AUTO )); then
+    scan_for_network
+    WIFI_PASSWORD=$(ui_read_secret "Password for $TARGET_SSID (hidden):")
+    (( ${#WIFI_PASSWORD} < 8 )) && { ui_error "A Wi-Fi password is at least 8 characters"; exit 1; }
+    return 0
+  fi
 
+  if [[ -z "${WIFI_SSID:-}" ]]; then
+    scan_for_network
+    settings_save WIFI_SSID "$TARGET_SSID" "$CONFIG_FILE"
+  else
+    TARGET_SSID="$WIFI_SSID"
+  fi
+  WIFI_PASSWORD=$(settings_wifi_password "$TARGET_SSID") \
+    || { ui_error "No password for $TARGET_SSID"; exit 1; }
+  ui_ok "Using $TARGET_SSID, password from the keychain"
+}
+
+# Joins the device access point, reads its identity, programs it, and
+# returns to the home network. Sets DEVICE_MAC and DEVICE_UUID.
+pair_over_access_point() {
   ui_section "Pairing"
-  ui_info "Hold the device button until it blinks amber and green."
+  ui_info "Plug the device in. A new one is ready; a used one needs its button held"
+  ui_info "until it blinks amber and green."
   local access_point
   access_point=$(wifi_find_access_point "$SCANNER" "$DEVICE_AP_PATTERN" 30 6) \
     || { ui_error "No device access point appeared"; exit 1; }
@@ -193,23 +234,45 @@ main() {
   wifi_join "$access_point" "10.10.10" >/dev/null \
     || { ui_error "Could not get an address from the device"; wifi_restore "$home_prefix" >/dev/null; exit 1; }
 
-  local mac
-  mac=$(node "$CLI" info --ip "$DEVICE_AP_ADDRESS" 2>/dev/null \
-        | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | head -1)
+  # Read while still attached: the device is unreachable once it reboots.
+  local identity
+  identity=$(node "$CLI" info --ip "$DEVICE_AP_ADDRESS" 2>/dev/null | sed $'s/\x1b\\[[0-9;]*m//g')
+  DEVICE_MAC=$(print -r -- "$identity" | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | head -1)
+  DEVICE_UUID=$(print -r -- "$identity" | grep -oE '/appliance/[0-9a-z]+/publish' | head -1 | cut -d/ -f3)
 
-  configure_device "$target_ssid" "$wifi_password" "$FRIENDLY_NAME"
+  configure_device "$TARGET_SSID" "$WIFI_PASSWORD" "$FRIENDLY_NAME"
 
   ui_info "Returning to the usual network..."
   wifi_restore "$home_prefix" >/dev/null
+}
 
-  [[ -n "$mac" ]] && register_credentials "$mac" "$FRIENDLY_NAME"
+main() {
+  [[ "${1:-}" == "--auto" ]] && AUTO=1
+  print -r -- "Meross local MQTT pairing"
+  check_requirements
+  load_or_create_key
+  if (( AUTO )); then
+    settings_load "$CONFIG_FILE" || { settings_print_template "$CONFIG_FILE"; exit 1; }
+    [[ -z "${BROKER_HOST:-}" ]] && { settings_print_template "$CONFIG_FILE"; exit 1; }
+  fi
+
+  ask_device_identity
+  prepare_broker
+  choose_network
+  pair_over_access_point
+
+  [[ -n "$DEVICE_MAC" ]] && register_credentials "$DEVICE_MAC" "$FRIENDLY_NAME"
 
   ui_section "Result"
-  ui_wait_for 120 "waiting for the device to report" \
+  ui_wait_for 120 "waiting for the network" \
     nc -z -G 3 "$BROKER_HOST" "$BROKER_PORT" >/dev/null 2>&1
 
-  wake_up_metering
-  configure_home_assistant
+  if (( AUTO )) && hook_available && [[ -n "$DEVICE_UUID" ]]; then
+    hook_finish_device "$DEVICE_UUID" "$DEVICE_MAC" "$FRIENDLY_NAME"
+  else
+    wake_up_metering
+    configure_home_assistant
+  fi
 
   ui_info "Report written to $REPORT"
   ui_info "Shared key for your integration is in $KEY_FILE"
@@ -267,9 +330,8 @@ configure_home_assistant() {
     return 0
   fi
 
-  local uuid entry_id
-  uuid=$(node "$CLI" info --ip "$DEVICE_AP_ADDRESS" 2>/dev/null | grep -oE '[0-9a-f]{20,}' | head -1)
-  entry_id=$(ha_find_entry "${uuid:-$FRIENDLY_NAME}")
+  local entry_id
+  entry_id=$(ha_find_entry "${DEVICE_UUID:-$FRIENDLY_NAME}")
 
   if [[ -z "$entry_id" ]]; then
     ui_warn "The device is not in meross_lan yet. Add it there, then set the protocol."

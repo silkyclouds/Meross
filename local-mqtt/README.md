@@ -80,6 +80,51 @@ To pair a second device, run it again. The shared key is reused, so every
 device ends up with the same one and your integration only needs to know it
 once.
 
+## Unattended mode
+
+Once the first device works, the next ones need only a room and a name:
+
+    ./local-mqtt/pair-device.sh --auto
+
+It reads `~/.meross-local/config`, one `KEY=value` per line. The file is
+parsed, never sourced:
+
+    BROKER_HOST=<broker IP>
+    BROKER_PORT=8883
+    WIFI_SSID=<2.4 GHz network>
+    HA_GATEWAY=<WebSocket gateway URL>
+    PAIRING_HOOK=<executable>
+
+`WIFI_SSID` left empty is asked once and saved. `HA_GATEWAY` is optional and
+creates the broker account. `PAIRING_HOOK` is optional, see below.
+
+The Wi-Fi password is asked once through the macOS keychain prompt and read
+from the keychain afterwards, so it is never written to a file. It is still
+handed to the CLI as an argument while the device is programmed.
+
+What is left to do by hand is physical: plug the device in (hold its button
+if it was used before), and unplug it once at the end if the metering is
+still asleep.
+
+### The pairing hook
+
+Your home automation side is a separate executable, so this script knows
+nothing about your rooms or your dashboards. It is called with:
+
+    areas                          print "area_id<TAB>name" lines
+    integrate UUID MAC NAME AREA   add the device to your integration
+    voltage UUID                   print the mains voltage; exit 3 if the
+                                   device does not meter, 1 if no reading yet
+    finish UUID MAC NAME ROOM      energy tracking and bookkeeping
+
+`AREA` is the id printed by `areas`, `ROOM` its name. A device the
+integration already knows keeps its entity ids, so a re-paired device does
+not break automations that use them.
+
+The room is asked before the Mac leaves the network, from the `areas` list,
+and the device is named "<room> <appliance>". The hook receives `HA_GATEWAY`
+and `MEROSS_SHARED_KEY_FILE` in its environment.
+
 ## The colon problem
 
 This is the part worth knowing even if you never run the script.
