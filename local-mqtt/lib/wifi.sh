@@ -98,6 +98,23 @@ wifi_wait_reachable() {
   return 1
 }
 
+# Prints what the Mac sees of the link to a device: address, network, ARP,
+# route, and whether a system client (nc, ping, curl) reaches it. Comparing
+# these with node tells a dead link from a block on node alone.
+# $1 device address
+wifi_diagnose() {
+  local host="$1"
+  print -r -- "[$(date '+%H:%M:%S')] link check for $host"
+  print -r -- "  address: $(/usr/sbin/ipconfig getifaddr "$WIFI_INTERFACE" 2>&1)"
+  /usr/sbin/ipconfig getsummary "$WIFI_INTERFACE" 2>/dev/null \
+    | grep -E '^ *(SSID|Router|LinkStatusActive) ' | sed 's/^ */  /'
+  print -r -- "  arp: $(/usr/sbin/arp -n "$host" 2>&1)"
+  /sbin/route -n get "$host" 2>&1 | grep -E 'interface|gateway|flags' | sed 's/^ */  route /'
+  /usr/bin/nc -z -G 2 "$host" 80 >/dev/null 2>&1 && print -r -- "  nc port 80: open" || print -r -- "  nc port 80: closed"
+  /sbin/ping -c 1 -t 2 "$host" >/dev/null 2>&1 && print -r -- "  ping: answers" || print -r -- "  ping: silent"
+  print -r -- "  curl /config: HTTP $(/usr/bin/curl -s -o /dev/null -m 4 -w '%{http_code}' -X POST "http://$host/config" 2>&1)"
+}
+
 # Joins a device access point and waits until the device itself answers,
 # cycling the radio once when the first join leaves a dead link.
 # $1 ssid, $2 expected prefix, $3 device address

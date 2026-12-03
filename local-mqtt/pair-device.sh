@@ -134,6 +134,22 @@ register_credentials() {
   fi
 }
 
+# Reads the device identity, retrying while logging the state of the link
+# before each try, so a failure says where it breaks.
+read_device_info_logged() {
+  local attempt output rc
+  for (( attempt = 1; attempt <= 4; attempt++ )); do
+    wifi_diagnose "$DEVICE_AP_ADDRESS"
+    output=$(node "$CLI" info --ip "$DEVICE_AP_ADDRESS" 2>&1)
+    rc=$?
+    print -r -- "  node info, try $attempt: exit $rc"
+    (( rc == 0 )) && { print -r -- "$output"; return 0; }
+    print -r -- "$output" | sed 's/^/    /'
+    sleep 4
+  done
+  return 1
+}
+
 configure_device() {
   local ssid="$1" wifi_password="$2" friendly_name="$3"
 
@@ -142,7 +158,7 @@ configure_device() {
     print -r -- "Target network: $ssid    Broker: $BROKER_HOST:$BROKER_PORT"
     print -r -- ""
     print -r -- "-- Device --"
-    node "$CLI" info --ip "$DEVICE_AP_ADDRESS" 2>&1
+    read_device_info_logged
     print -r -- ""
     print -r -- "-- Applying configuration --"
     node "$CLI" setup --ip "$DEVICE_AP_ADDRESS" \

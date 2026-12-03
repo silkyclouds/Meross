@@ -20,7 +20,7 @@ batch_pair_one() {
   FRIENDLY_NAME="Meross ${access_point##*_}"
   REPORT="$BATCH_DIR/$access_point-$(date +%H%M%S).txt"
 
-  pair_access_point "$access_point" "$home_prefix" >/dev/null
+  pair_access_point "$access_point" "$home_prefix"
   if [[ "$(home_address_prefix)" != "$home_prefix" ]] \
     && ! wifi_restore "$home_prefix" >/dev/null; then
     ui_error "The Mac did not get its usual network back. Stopping."
