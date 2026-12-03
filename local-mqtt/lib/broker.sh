@@ -88,7 +88,7 @@ broker_enable_tls_homeassistant() {
 #
 # $1 ssh target, $2 gateway url, $3 username, $4 password, $5 label
 broker_register_homeassistant_user() {
-  GATEWAY="$2" USERNAME="$3" PASSWORD="$4" LABEL="$5" python3 -I - <<'PYTHON'
+  GATEWAY="$2" ACCOUNT_NAME="$3" PASSWORD="$4" LABEL="$5" python3 -I - <<'PYTHON'
 import json, os, sys, urllib.request
 
 def ws(command):
@@ -103,13 +103,13 @@ def ws(command):
 try:
     # An account left by an earlier attempt is reused: the password only
     # depends on the MAC and the shared key, so it already matches.
-    if any(u.get("username") == os.environ["USERNAME"] for u in ws({"type": "config/auth/list"})):
+    if any(u.get("username") == os.environ["ACCOUNT_NAME"] for u in ws({"type": "config/auth/list"})):
         sys.exit(0)
     user = ws({"type": "config/auth/create", "name": os.environ["LABEL"],
                "group_ids": ["system-read-only"], "local_only": True})["user"]
     try:
         ws({"type": "config/auth_provider/homeassistant/create", "user_id": user["id"],
-            "username": os.environ["USERNAME"], "password": os.environ["PASSWORD"]})
+            "username": os.environ["ACCOUNT_NAME"], "password": os.environ["PASSWORD"]})
     except (OSError, ValueError, KeyError, IndexError, TypeError, SystemExit):
         # A user without credentials would be invisible to the next attempt.
         ws({"type": "config/auth/delete", "user_id": user["id"]})
