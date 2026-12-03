@@ -85,6 +85,32 @@ wifi_join() {
   return 1
 }
 
+# Waits until a host answers on TCP. Every device access point uses the same
+# subnet, so macOS can reuse the previous lease and report an address before
+# the new link carries traffic.
+# $1 host, $2 port, $3 seconds
+wifi_wait_reachable() {
+  local host="$1" port="$2" seconds="$3" waited
+  for (( waited = 0; waited < seconds; waited += 2 )); do
+    /usr/bin/nc -z -G 2 "$host" "$port" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
+
+# Joins a device access point and waits until the device itself answers,
+# cycling the radio once when the first join leaves a dead link.
+# $1 ssid, $2 expected prefix, $3 device address
+wifi_join_device() {
+  local ssid="$1" expect="$2" device="$3"
+  wifi_join "$ssid" "$expect" >/dev/null && wifi_wait_reachable "$device" 80 20 && return 0
+  /usr/sbin/networksetup -setairportpower "$WIFI_INTERFACE" off >/dev/null 2>&1
+  sleep 3
+  /usr/sbin/networksetup -setairportpower "$WIFI_INTERFACE" on >/dev/null 2>&1
+  sleep 3
+  wifi_join "$ssid" "$expect" >/dev/null && wifi_wait_reachable "$device" 80 30
+}
+
 # Removes a device access point from the preferred networks, so cycling the
 # radio cannot rejoin it while other devices still broadcast. Best effort:
 # some macOS versions want an administrator for this.

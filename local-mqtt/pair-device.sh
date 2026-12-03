@@ -246,8 +246,8 @@ pair_access_point() {
   DEVICE_MAC="" DEVICE_UUID="" DEVICE_PROGRAMMED=0
 
   ui_info "Joining $access_point. This machine loses internet for a minute."
-  if ! wifi_join "$access_point" "10.10.10" >/dev/null; then
-    ui_error "Could not get an address from $access_point"
+  if ! wifi_join_device "$access_point" "10.10.10" "$DEVICE_AP_ADDRESS"; then
+    ui_error "$access_point gave an address but the device does not answer"
     wifi_restore "$home_prefix" >/dev/null
     return 1
   fi
