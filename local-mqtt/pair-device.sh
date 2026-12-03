@@ -57,6 +57,22 @@ load_or_create_key() {
   SHARED_KEY=$(cat "$KEY_FILE")
 }
 
+# macOS Local Network privacy blocks node while system tools still connect,
+# and the error, EHOSTUNREACH, looks like a dead link. Test it before the
+# Mac leaves the network. $1 host, $2 port
+node_reaches_local_network() {
+  local code
+  code=$(node -e "const s=require('net').connect(+process.argv[2],process.argv[1]);
+    s.setTimeout(4000,()=>{console.log('TIMEOUT');process.exit()});
+    s.on('connect',()=>{console.log('OK');process.exit()});
+    s.on('error',e=>{console.log(e.code);process.exit()})" "$1" "$2" 2>&1)
+  [[ "$code" == OK ]] && return 0
+  ui_error "node cannot reach $1:$2 ($code), while the system can."
+  ui_info "macOS is blocking local network access. In System Settings, Privacy and Security,"
+  ui_info "Local Network, turn on the app running this script (Terminal), then run it again."
+  return 1
+}
+
 prepare_broker() {
   ui_section "Broker"
   if [[ -z "${BROKER_HOST:-}" ]]; then
@@ -69,6 +85,7 @@ prepare_broker() {
 
   if broker_tls_is_open "$BROKER_HOST" "$BROKER_PORT"; then
     ui_ok "TLS listener reachable on $BROKER_HOST:$BROKER_PORT"
+    node_reaches_local_network "$BROKER_HOST" "$BROKER_PORT" || exit 1
     return 0
   fi
 
