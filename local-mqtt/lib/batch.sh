@@ -26,7 +26,7 @@ batch_pair_one() {
     ui_error "The Mac did not get its usual network back. Stopping."
     return 2
   fi
-  [[ -n "$DEVICE_MAC" ]] || { ui_warn "Could not read the identity of $access_point"; return 1; }
+  [[ -n "$DEVICE_MAC" ]] || { batch_sound Basso; ui_warn "Could not read the identity of $access_point"; return 1; }
 
   # The account is harmless if programming failed, and vital if it worked
   # without saying so: create it whenever the MAC is known.
@@ -48,9 +48,18 @@ batch_pair_one() {
   ui_ok "$access_point paired as $DEVICE_MAC"
 }
 
+# Records the outcome and plays a sound, so the user can leave the Mac: one
+# chime when a device is done, a low tone when it must be reset again.
 # $1 access point, $2 status
 batch_record() {
   print -r -- "$1"$'\t'"$DEVICE_MAC"$'\t'"$DEVICE_UUID"$'\t'"$2" >> "$BATCH_FILE"
+  batch_sound "$([[ "$2" == ok ]] && print Glass || print Basso)"
+}
+
+# $1 system sound name; silent where the sound is missing
+batch_sound() {
+  local file="/System/Library/Sounds/$1.aiff"
+  [[ -f "$file" ]] && /usr/bin/afplay "$file" &!
 }
 
 # Picks, among the access points given, the one tried least so far, so a
