@@ -106,6 +106,28 @@ What is left to do by hand is physical: plug the device in (hold its button
 if it was used before), and unplug it once at the end if the metering is
 still asleep.
 
+### A whole power strip at once
+
+    ./local-mqtt/pair-device.sh --batch
+
+Plug several devices in and reset each one. The script watches for their
+access points and pairs them one after another, returning home between two
+devices to register the broker account straight away: a device the broker
+refuses wipes its Wi-Fi after a few minutes. It stops after ten minutes with
+no new device (`BATCH_IDLE_SECONDS`), or on Ctrl-C, which brings the Mac back
+home first. Each device is listed in
+`~/.meross-local/batch-<date>/paired.tsv`; nothing is added to Home Assistant
+yet. A device whose account could not be created drops off, blinks again and
+is retried, up to three attempts.
+
+Pairing mode lasts about ten minutes per device, so a device reset early may
+give up before its turn: reset it again, the script is still watching.
+
+Naming comes afterwards, one device at a time: the hook's `blink` makes it
+click so you can tell which one it is, and `name` gives it its room and name.
+Moving the device from the strip to its appliance is the power cycle that
+wakes the metering up.
+
 ### The pairing hook
 
 Your home automation side is a separate executable, so this script knows
@@ -116,6 +138,8 @@ nothing about your rooms or your dashboards. It is called with:
     voltage UUID                   print the mains voltage; exit 3 if the
                                    device does not meter, 1 if no reading yet
     finish UUID MAC NAME ROOM      energy tracking and bookkeeping
+    name UUID NAME AREA            rename and place a device already added
+    blink UUID                     switch the outlet off and on to find it
 
 `AREA` is the id printed by `areas`, `ROOM` its name. A device the
 integration already knows keeps its entity ids, so a re-paired device does

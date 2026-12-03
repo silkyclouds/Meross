@@ -10,6 +10,8 @@
 #                                  device does not meter, 1 if no reading yet
 #   finish UUID MAC NAME ROOM      energy tracking and bookkeeping (ROOM is
 #                                  the room name, AREA above is its id)
+# After a batch run, "name UUID NAME AREA" and "blink UUID" are called by hand
+# to identify and name each device; this script does not use them.
 # It receives HA_GATEWAY and MEROSS_SHARED_KEY_FILE in its environment.
 
 hook_available() {

@@ -88,18 +88,35 @@ broker_enable_tls_homeassistant() {
 #
 # $1 ssh target, $2 gateway url, $3 username, $4 password, $5 label
 broker_register_homeassistant_user() {
-  local gateway="$2" username="$3" password="$4" label="$5"
-  local user_id
+  GATEWAY="$2" USERNAME="$3" PASSWORD="$4" LABEL="$5" python3 -I - <<'PYTHON'
+import json, os, sys, urllib.request
 
-  user_id=$(curl -s --max-time 40 -X POST "$gateway" -H 'Content-Type: application/json' \
-    -d "{\"commandes\":[{\"type\":\"config/auth/create\",\"name\":\"$label\",\"group_ids\":[\"system-read-only\"],\"local_only\":true}]}" \
-    2>/dev/null | sed -n 's/.*"user":{"id":"\([^"]*\)".*/\1/p')
+def ws(command):
+    body = json.dumps({"commandes": [command]}).encode()
+    request = urllib.request.Request(os.environ["GATEWAY"], body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=40) as response:
+        result = json.load(response)["resultats"][0]
+    if not result.get("ok"):
+        sys.exit(f"{command['type']} refused")
+    return result.get("resultat")
 
-  [[ -z "$user_id" ]] && return 1
-
-  curl -s --max-time 40 -X POST "$gateway" -H 'Content-Type: application/json' \
-    -d "{\"commandes\":[{\"type\":\"config/auth_provider/homeassistant/create\",\"user_id\":\"$user_id\",\"username\":\"$username\",\"password\":\"$password\"}]}" \
-    2>/dev/null | grep -q '"ok":true'
+try:
+    # An account left by an earlier attempt is reused: the password only
+    # depends on the MAC and the shared key, so it already matches.
+    if any(u.get("username") == os.environ["USERNAME"] for u in ws({"type": "config/auth/list"})):
+        sys.exit(0)
+    user = ws({"type": "config/auth/create", "name": os.environ["LABEL"],
+               "group_ids": ["system-read-only"], "local_only": True})["user"]
+    try:
+        ws({"type": "config/auth_provider/homeassistant/create", "user_id": user["id"],
+            "username": os.environ["USERNAME"], "password": os.environ["PASSWORD"]})
+    except (OSError, ValueError, KeyError, IndexError, TypeError, SystemExit):
+        # A user without credentials would be invisible to the next attempt.
+        ws({"type": "config/auth/delete", "user_id": user["id"]})
+        raise
+except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+    sys.exit(f"gateway error: {error}")
+PYTHON
 }
 
 # Prints what to do when the broker is not a Home Assistant add-on.

@@ -58,6 +58,12 @@ wifi_find_access_point() {
   return 1
 }
 
+# Prints every visible access point whose name matches a pattern, once each.
+# $1 scanner, $2 pattern
+wifi_list_access_points() {
+  wifi_scan "$1" | awk -F'\t' '{print $2}' | grep -iE "$2" | sort -u
+}
+
 # Joins a network and waits for an address in the expected range.
 # $1 ssid, $2 address prefix to wait for, $3 password (optional)
 wifi_join() {
@@ -71,12 +77,21 @@ wifi_join() {
 
   for (( attempt = 1; attempt <= 20; attempt++ )); do
     address=$(/usr/sbin/ipconfig getifaddr "$WIFI_INTERFACE" 2>/dev/null)
-    [[ "$address" == ${~expect}* ]] && { print -r -- "$address"; return 0; }
+    [[ "$address" == "$expect".* ]] && { print -r -- "$address"; return 0; }
     sleep 2
   done
 
   print -r -- "${address:-}"
   return 1
+}
+
+# Removes a device access point from the preferred networks, so cycling the
+# radio cannot rejoin it while other devices still broadcast. Best effort:
+# some macOS versions want an administrator for this.
+# $1 ssid
+wifi_forget() {
+  /usr/sbin/networksetup -removepreferredwirelessnetwork "$WIFI_INTERFACE" "$1" >/dev/null 2>&1
+  return 0
 }
 
 # Returns to the usual network. Cycling the radio is more reliable than asking
@@ -92,7 +107,7 @@ wifi_restore() {
 
   for (( attempt = 1; attempt <= 30; attempt++ )); do
     address=$(/usr/sbin/ipconfig getifaddr "$WIFI_INTERFACE" 2>/dev/null)
-    [[ "$address" == ${~expect}* ]] && { print -r -- "$address"; return 0; }
+    [[ "$address" == "$expect".* ]] && { print -r -- "$address"; return 0; }
     sleep 2
   done
 

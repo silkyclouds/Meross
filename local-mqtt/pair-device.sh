@@ -15,6 +15,7 @@ source "$SCRIPT_DIR/lib/device.sh"
 source "$SCRIPT_DIR/lib/homeassistant.sh"
 source "$SCRIPT_DIR/lib/settings.sh"
 source "$SCRIPT_DIR/lib/hook.sh"
+source "$SCRIPT_DIR/lib/batch.sh"
 
 CLI="$SCRIPT_DIR/../packages/cli/dist/meross.js"
 SCANNER="$SCRIPT_DIR/scan-networks.swift"
@@ -129,6 +130,7 @@ register_credentials() {
     ui_ok "Account created for $mac"
   else
     ui_warn "Could not create the account automatically. Create it manually for $mac."
+    return 1
   fi
 }
 
@@ -216,8 +218,7 @@ choose_network() {
   ui_ok "Using $TARGET_SSID, password from the keychain"
 }
 
-# Joins the device access point, reads its identity, programs it, and
-# returns to the home network. Sets DEVICE_MAC and DEVICE_UUID.
+# Finds one device access point and pairs it, or stops the script.
 pair_over_access_point() {
   ui_section "Pairing"
   ui_info "Plug the device in. A new one is ready; a used one needs its button held"
@@ -226,34 +227,70 @@ pair_over_access_point() {
   access_point=$(wifi_find_access_point "$SCANNER" "$DEVICE_AP_PATTERN" 30 6) \
     || { ui_error "No device access point appeared"; exit 1; }
   ui_ok "Found $access_point"
+  pair_access_point "$access_point" "$(home_address_prefix)" \
+    || [[ -n "$DEVICE_MAC" ]] || exit 1
+}
 
-  local home_prefix
-  home_prefix=$(/usr/sbin/ipconfig getifaddr "$WIFI_INTERFACE" 2>/dev/null | cut -d. -f1-2)
+# The first two octets of the current address, used to recognise home.
+home_address_prefix() {
+  /usr/sbin/ipconfig getifaddr "$WIFI_INTERFACE" 2>/dev/null | cut -d. -f1-2
+}
+
+# Joins one device access point, reads its identity, programs it, and returns
+# to the home network. Sets DEVICE_MAC, DEVICE_UUID and DEVICE_PROGRAMMED.
+# Fails only when the device was not programmed: a slow return home is a
+# warning, because the caller still has to register the account.
+# $1 access point name, $2 home address prefix
+pair_access_point() {
+  local access_point="$1" home_prefix="$2" identity
+  DEVICE_MAC="" DEVICE_UUID="" DEVICE_PROGRAMMED=0
 
   ui_info "Joining $access_point. This machine loses internet for a minute."
-  wifi_join "$access_point" "10.10.10" >/dev/null \
-    || { ui_error "Could not get an address from the device"; wifi_restore "$home_prefix" >/dev/null; exit 1; }
+  if ! wifi_join "$access_point" "10.10.10" >/dev/null; then
+    ui_error "Could not get an address from $access_point"
+    wifi_restore "$home_prefix" >/dev/null
+    return 1
+  fi
 
   # Read while still attached: the device is unreachable once it reboots.
-  local identity
   identity=$(node "$CLI" info --ip "$DEVICE_AP_ADDRESS" 2>/dev/null | sed $'s/\x1b\\[[0-9;]*m//g')
   DEVICE_MAC=$(print -r -- "$identity" | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | head -1)
   DEVICE_UUID=$(print -r -- "$identity" | grep -oE '/appliance/[0-9a-z]+/publish' | head -1 | cut -d/ -f3)
 
   configure_device "$TARGET_SSID" "$WIFI_PASSWORD" "$FRIENDLY_NAME"
+  grep -qx 'Exit code: 0' "$REPORT" && DEVICE_PROGRAMMED=1
+  # The first read can time out; the report holds a second one.
+  [[ -z "$DEVICE_MAC" ]] && DEVICE_MAC=$(sed $'s/\x1b\\[[0-9;]*m//g' "$REPORT" | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | head -1)
+  [[ -z "$DEVICE_UUID" ]] && DEVICE_UUID=$(sed $'s/\x1b\\[[0-9;]*m//g' "$REPORT" | grep -oE '/appliance/[0-9a-z]+/publish' | head -1 | cut -d/ -f3)
 
   ui_info "Returning to the usual network..."
-  wifi_restore "$home_prefix" >/dev/null
+  wifi_forget "$access_point"
+  wifi_restore "$home_prefix" >/dev/null \
+    || ui_warn "The Mac is slow to get its usual network back." >&2
+  (( DEVICE_PROGRAMMED )) || { ui_error "$access_point did not accept its configuration"; return 1; }
 }
 
 main() {
-  [[ "${1:-}" == "--auto" ]] && AUTO=1
+  local batch=0
+  case "${1:-}" in
+    --auto) AUTO=1 ;;
+    --batch) AUTO=1; batch=1 ;;
+  esac
   print -r -- "Meross local MQTT pairing"
   check_requirements
   load_or_create_key
   if (( AUTO )); then
     settings_load "$CONFIG_FILE" || { settings_print_template "$CONFIG_FILE"; exit 1; }
     [[ -z "${BROKER_HOST:-}" ]] && { settings_print_template "$CONFIG_FILE"; exit 1; }
+  fi
+
+  if (( batch )); then
+    [[ -n "${HA_GATEWAY:-}" ]] \
+      || { ui_error "--batch creates each broker account on its own: set HA_GATEWAY in $CONFIG_FILE"; exit 1; }
+    prepare_broker
+    choose_network
+    batch_run
+    exit $?
   fi
 
   ask_device_identity
